@@ -1,0 +1,10 @@
+request_id,customer_name,paper_type,quantity,requested_delivery_date,budget
+REQ-001,Alice Corp,A4 Bond,100,2026-12-06,250
+REQ-002,Beta Inc,A4 Cardstock,250,2026-12-08,800
+REQ-003,Charlie Ltd,A3 Poster,200,2026-12-03,1000
+REQ-004,Dana Co,Photo Glossy,500,2026-12-02,2000
+REQ-005,Evan Partners,Label Sticker,100,2026-12-01,200
+REQ-006,Fiona LLC,Invalid Paper,10,2026-12-05,100
+REQ-007,George Corp,A4 Bond,300,2026-12-10,500
+REQ-008,Hannah Ltd,A4 Bond,50,2026-12-07,200
+REQ-009,Isaac Inc,Photo Glossy,60,2026-12-07,300
