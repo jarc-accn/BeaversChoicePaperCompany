@@ -1,0 +1,10 @@
+request_id,customer_name,paper_type,quantity,requested_delivery_date,budget,fulfilled,reason,transaction_id,final_total,delivery_date
+REQ-001,Alice Corp,A4 Bond,100,2026-12-06,250,True,Order fulfilled.,TX-d61512c83c,194.00,2026-12-10
+REQ-002,Beta Inc,A4 Cardstock,250,2026-12-08,800,False,We cannot fulfill 250 A4 Cardstock by 2026-12-08: only 200 in stock and Supplier cannot deliver 250 A4 Cardstock by 2026-12-08; earliest delivery is 2026-12-13.,,,
+REQ-003,Charlie Ltd,A3 Poster,200,2026-12-03,1000,False,We cannot fulfill 200 A3 Poster by 2026-12-03: only 50 in stock and Supplier cannot deliver 200 A3 Poster by 2026-12-03; earliest delivery is 2026-12-15.,,,
+REQ-004,Dana Co,Photo Glossy,500,2026-12-02,2000,False,We cannot fulfill 500 Photo Glossy by 2026-12-02: only 100 in stock and Supplier cannot deliver 500 Photo Glossy by 2026-12-02; earliest delivery is 2026-12-14.,,,
+REQ-005,Evan Partners,Label Sticker,100,2026-12-01,200,False,We cannot fulfill 100 Label Sticker by 2026-12-01: only 30 in stock and Supplier cannot deliver 100 Label Sticker by 2026-12-01; earliest delivery is 2026-12-12.,,,
+REQ-006,Fiona LLC,Invalid Paper,10,2026-12-05,100,False,We do not carry 'Invalid Paper'.,,,
+REQ-007,George Corp,A4 Bond,300,2026-12-10,500,True,Order fulfilled.,TX-2707ea8801,582.00,2026-12-10
+REQ-008,Hannah Ltd,A4 Bond,50,2026-12-07,200,True,Order fulfilled.,TX-6cf0e1be59,100.00,2026-12-10
+REQ-009,Isaac Inc,Photo Glossy,60,2026-12-07,300,True,Order fulfilled.,TX-e003b85469,270.00,2026-12-10
