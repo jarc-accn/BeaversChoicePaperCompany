@@ -516,13 +516,14 @@ def delivery_feasible(requested_date_str: Optional[str], earliest: Optional[date
 
 
 # ---------------------------------------------------------------------------
-# 8. Orchestration and state transitions (stub)
+# 8. Orchestration and state transitions
 # ---------------------------------------------------------------------------
 
 _REQUEST_MESSAGES: Dict[str, str] = {}
 
 
 def _classify_intent(request: Dict[str, Any]) -> str:
+    """Classify customer text into an intent (no database mutation)."""
     paper_type = request.get("paper_type")
     quantity = request.get("quantity")
     budget = request.get("budget")
@@ -535,47 +536,260 @@ def _classify_intent(request: Dict[str, Any]) -> str:
     return INTENT_INVENTORY_INQUIRY
 
 
+def _order_id_exists(order_id: str) -> bool:
+    """Idempotency guard: a transaction for this request was already recorded."""
+    conn = starter.get_connection()
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM transactions WHERE order_id = ? LIMIT 1", (order_id,)
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def _handle_purchase(request: Dict[str, Any]) -> SalesOutcome:
+    """Sales flow: validate, quote, replenish if needed, recheck stock, commit once."""
+    paper_type = request["paper_type"]
+    quantity = int(request["quantity"])
+    requested_date = request.get("requested_delivery_date")
+    order_id = str(request.get("request_id", ""))
+
+    if quantity <= 0:
+        return SalesOutcome(
+            fulfilled=False,
+            reason="Quantity must be a positive whole number.",
+        )
+    inv = starter.get_inventory(paper_type)
+    if inv is None:
+        return SalesOutcome(
+            fulfilled=False,
+            reason=f"We do not carry '{paper_type}'.",
+        )
+
+    # Quote first: a quote is never authorization to purchase.
+    quote = compute_quote(paper_type, quantity)
+    if not quote.valid:
+        return SalesOutcome(
+            fulfilled=False,
+            reason=quote.note or "Unable to quote this product.",
+        )
+
+    # Recheck stock immediately before commit.
+    check = check_inventory(paper_type, quantity)
+    if not check.sufficient:
+        # Replenishment path only if the supplier can deliver in time and cash covers it.
+        needed_by = date.fromisoformat(requested_date) if requested_date else date.today()
+        restock = purchase_from_supplier(paper_type, quantity, needed_by)
+        if restock["success"]:
+            check = check_inventory(paper_type, quantity)
+        else:
+            return SalesOutcome(
+                fulfilled=False,
+                reason=(
+                    f"We cannot fulfill {quantity} {paper_type} by {requested_date}: "
+                    f"only {check.quantity_available} in stock and {restock['reason']}"
+                ),
+            )
+
+    if not check.sufficient:
+        return SalesOutcome(
+            fulfilled=False,
+            reason=(
+                f"We cannot fulfill {quantity} {paper_type}: only "
+                f"{check.quantity_available} in stock."
+            ),
+        )
+
+    # In-stock items ship immediately; supplier ETA only matters for replenishment.
+    earliest_for_delivery = None if check.sufficient else check.earliest_delivery
+    feasible, feasibility_note = delivery_feasible(requested_date, earliest_for_delivery)
+    if not feasible:
+        return SalesOutcome(
+            fulfilled=False,
+            reason=(
+                f"We cannot fulfill {quantity} {paper_type} by {requested_date}: "
+                f"{feasibility_note}."
+            ),
+        )
+
+    # Idempotency: never record the same order twice.
+    if order_id and _order_id_exists(order_id):
+        return SalesOutcome(
+            fulfilled=False,
+            reason=f"Order {order_id} was already processed.",
+        )
+
+    total = quote.final_price
+    effective_unit_price = (total / Decimal(quantity)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    delivery = date.today() if earliest_for_delivery is None else earliest_for_delivery
+    try:
+        tx_id = create_transaction(
+            "sale",
+            paper_type,
+            quantity,
+            effective_unit_price,
+            total,
+            order_id=order_id or None,
+        )
+    except Exception:  # pragma: no cover - defensive rollback boundary
+        return SalesOutcome(
+            fulfilled=False,
+            reason="Unable to complete the sale (transaction error).",
+        )
+
+    # Read-only financial verification after commit (no confidential output).
+    generate_financial_report()
+    return SalesOutcome(
+        fulfilled=True,
+        reason="Order fulfilled.",
+        transaction_id=tx_id,
+        final_total=total,
+        delivery_date=delivery,
+    )
+
+
+def _handle_quote(request: Dict[str, Any]) -> SalesOutcome:
+    """Quote-only flow: price and discount, no purchase authorization."""
+    paper_type = request["paper_type"]
+    quantity = int(request["quantity"]) if request.get("quantity") else 0
+    if quantity <= 0:
+        return SalesOutcome(fulfilled=False, reason="Quantity must be a positive whole number.")
+    inv = starter.get_inventory(paper_type)
+    if inv is None:
+        return SalesOutcome(fulfilled=False, reason=f"We do not carry '{paper_type}'.")
+    quote = compute_quote(paper_type, quantity)
+    if not quote.valid:
+        return SalesOutcome(fulfilled=False, reason=quote.note or "Unable to quote.")
+    quote_id = record_quote(
+        paper_type, quantity, quote.unit_price, quote.discount_rate, quote.final_price
+    )
+    return SalesOutcome(
+        fulfilled=True,
+        reason="Quote prepared.",
+        transaction_id=quote_id,
+        final_total=quote.final_price,
+        delivery_date=None,
+    )
+
+
+def _handle_inventory_inquiry(request: Dict[str, Any]) -> SalesOutcome:
+    """Stock overview for one product (read-only, no mutation)."""
+    paper_type = request["paper_type"]
+    quantity = int(request["quantity"]) if request.get("quantity") else 0
+    check = check_inventory(paper_type, quantity)
+    if starter.get_inventory(paper_type) is None:
+        return SalesOutcome(fulfilled=False, reason=f"We do not carry '{paper_type}'.")
+    threshold_note = (
+        "at/below the reorder threshold" if check.reorder_needed else "above the reorder threshold"
+    )
+    return SalesOutcome(
+        fulfilled=True,
+        reason=(
+            f"{check.quantity_available} {paper_type} in stock ({threshold_note})."
+        ),
+    )
+
+
 def process_request(request: Dict[str, Any]) -> Dict[str, Any]:
     """Orchestrator entry point used by starter.run_starter_evaluation.
 
-    Stub for the agent-setup commit: returns a structured not-implemented
-    result. Full deterministic orchestration is implemented in the next step.
+    Classifies intent, delegates to Inventory / Quotation / Sales as needed,
+    and returns a plain-dict result. Fully deterministic; no LLM required.
     """
-    request_id = str(request.get("request_id", ""))
-    _REQUEST_MESSAGES[request_id] = (
-        f"Orchestration for {request.get('paper_type', 'the item')} is not yet implemented."
-    )
+    try:
+        intent = _classify_intent(request)
+    except Exception:  # pragma: no cover - defensive
+        intent = INTENT_GENERAL_INQUIRY
+
+    outcome: SalesOutcome
+    if intent == INTENT_PURCHASE_REQUEST:
+        outcome = _handle_purchase(request)
+    elif intent == INTENT_QUOTE_REQUEST:
+        outcome = _handle_quote(request)
+    elif intent == INTENT_INVENTORY_INQUIRY:
+        outcome = _handle_inventory_inquiry(request)
+    else:
+        outcome = SalesOutcome(
+            fulfilled=False,
+            reason="I'm not sure how to help with that. Ask about stock, a quote, or an order.",
+        )
+
+    message = format_customer_response(request, intent, outcome)
+    _REQUEST_MESSAGES[str(request.get("request_id", ""))] = message
+
     return {
-        "fulfilled": False,
-        "reason": "orchestration not yet implemented",
-        "transaction_id": None,
-        "final_total": None,
-        "delivery_date": None,
+        "fulfilled": outcome.fulfilled,
+        "reason": outcome.reason,
+        "transaction_id": outcome.transaction_id,
+        "final_total": money(outcome.final_total) if outcome.final_total is not None else None,
+        "delivery_date": outcome.delivery_date.isoformat() if outcome.delivery_date else None,
     }
 
 
 def get_customer_message(request_id: str) -> Optional[str]:
+    """Return the formatted customer-facing message for a processed request."""
     return _REQUEST_MESSAGES.get(str(request_id))
 
 
 # ---------------------------------------------------------------------------
-# 9-11. Customer response formatting, evaluation, main (stub)
+# 9. Customer response formatting
 # ---------------------------------------------------------------------------
 
 def format_customer_response(request: Dict[str, Any], intent: str, outcome: SalesOutcome) -> str:
+    """Build plain-text customer response. Never reveals cash balances or margins."""
+    paper_type = request.get("paper_type", "the item")
+    quantity = request.get("quantity")
+
+    if intent == INTENT_PURCHASE_REQUEST:
+        if outcome.fulfilled:
+            return (
+                f"Order confirmed: {quantity} {paper_type} for "
+                f"{money(outcome.final_total)}. Delivery: {outcome.delivery_date or 'immediately'}. "
+                f"Reference {outcome.transaction_id}."
+            )
+        return f"Unable to complete your order for {quantity} {paper_type}. {outcome.reason}"
+    if intent == INTENT_QUOTE_REQUEST:
+        if outcome.fulfilled:
+            return (
+                f"Quote for {quantity} {paper_type}: {money(outcome.final_total)} "
+                f"(reference {outcome.transaction_id}). This is a price estimate only, not an order."
+            )
+        return f"Unable to prepare a quote for {paper_type}. {outcome.reason}"
+    if intent == INTENT_INVENTORY_INQUIRY:
+        return f"Stock check for {paper_type}: {outcome.reason}"
     return outcome.reason or "I couldn't determine how to help."
 
+
+# ---------------------------------------------------------------------------
+# 10. Evaluation and CSV output
+# ---------------------------------------------------------------------------
 
 def run_evaluation(
     csv_path: str = "quote_requests_sample.csv", output_path: str = "test_results.csv"
 ) -> List[Dict[str, Any]]:
+    """Run the full sample dataset through the starter evaluation stub."""
     return starter.run_starter_evaluation(process_request, csv_path=csv_path, output_path=output_path)
 
 
+# ---------------------------------------------------------------------------
+# 11. Main entry point
+# ---------------------------------------------------------------------------
+
 def main() -> None:
     starter.reset_database()
-    run_evaluation()
-    print("Evaluation complete -> test_results.csv")
+    results = run_evaluation()
+    fulfilled = sum(1 for r in results if r.get("fulfilled"))
+    print(f"Evaluation complete -> test_results.csv ({len(results)} requests, {fulfilled} fulfilled)")
+    for r in results:
+        msg = get_customer_message(r.get("request_id", "")) or ""
+        print(
+            f"{r.get('request_id')} | {r.get('paper_type')} x{r.get('quantity')} | "
+            f"{'fulfilled' if r.get('fulfilled') else 'rejected'} | cash "
+            f"{r.get('final_total') or '-'} | {msg}"
+        )
 
 
 if __name__ == "__main__":
