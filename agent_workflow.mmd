@@ -1,0 +1,45 @@
+﻿flowchart TD
+    C[Customer text request] --> O[Orchestrator Agent
+    classify / route / respond]
+    O -->|Inventory inquiry or reorder| I[Inventory Agent
+    stock & replenishment]
+    O -->|Quote request| Q[Quotation Agent
+    pricing & discounts]
+    O -->|Authorized purchase| S[Sales Agent
+    fulfill & record]
+    I -->|Availability / ETA| O
+    I -->|Stock & lead time| Q
+    Q -->|Price & discount| O
+    Q -->|Validated quote| S
+    S -->|Success / rejection reason| O
+    O --> R[Customer text response]
+
+    I --> IT[Tools: get_all_inventory
+    get_stock_level
+    get_supplier_delivery_date
+    get_cash_balance
+    create_transaction (restock)]
+    Q --> QT[Tools: search_quote_history
+    record_quote]
+    S --> ST[Tools: get_stock_level
+    get_supplier_delivery_date
+    create_transaction (sale)
+    get_cash_balance
+    generate_financial_report]
+
+    IT --> DB[(SQLite DB
+    inventory / transactions
+    quotes / settings)]
+    QT --> DB
+    ST --> DB
+
+    style C fill:#e1f5e1,stroke:#2e7d32
+    style R fill:#e1f5e1,stroke:#2e7d32
+    style O fill:#fff3e0,stroke:#e65100
+    style I fill:#e3f2fd,stroke:#1565c0
+    style Q fill:#e3f2fd,stroke:#1565c0
+    style S fill:#e3f2fd,stroke:#1565c0
+    style IT fill:#f3e5f5,stroke:#7b1fa2
+    style QT fill:#f3e5f5,stroke:#7b1fa2
+    style ST fill:#f3e5f5,stroke:#7b1fa2
+    style DB fill:#ffebee,stroke:#b71c1c
